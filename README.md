@@ -30,6 +30,15 @@ A Windows version (uses VB-Cable as the virtual device) lives in [`windows/`](wi
 **[Download SoundRouter.exe for Windows](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.1.0/SoundRouter.exe)**
 (64-bit, no install; needs [VB-Cable](https://vb-audio.com/Cable/)). All releases: [Releases](https://github.com/mharits-s/SoundRouter/releases).
 
+> Windows Smart App Control only runs signed apps. Releases are signed through SignPath Foundation once that is set up
+> ([how](windows/SIGNING.md)); until then the exe is unsigned and Smart App Control will block it.
+
+### Code signing policy
+
+Free code signing for the Windows build is provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). Only binaries built from this repository by GitHub Actions are signed.
+SoundRouter does not collect or send any data; it only handles audio on your computer.
+
 ## Requirements
 
 - macOS 14.2 or later
