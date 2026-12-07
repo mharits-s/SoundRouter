@@ -16,6 +16,7 @@ jobs:
     env:
       # Signing is on once the SignPath organization id is set (see windows/SIGNING.md).
       SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request' }}
+      POLICY: ${{ startsWith(github.ref, 'refs/tags/win-v') && 'release-signing' || 'test-signing' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,43 +27,95 @@ jobs:
       - name: Publish single-file exe
         run: dotnet publish windows/SoundRouter.csproj -c Release -o out
 
-      # Unsigned build: always kept as an artifact (also the input for signing).
+      # ---- the app exe -------------------------------------------------------------------------------------
       - name: Upload unsigned exe
-        id: unsigned
+        id: unsigned-exe
         uses: actions/upload-artifact@v4
         with:
           name: SoundRouter-win-x64-unsigned
           path: out/SoundRouter.exe
 
-      - name: Sign with SignPath
+      - name: Sign exe with SignPath
         if: env.SIGN == 'true'
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: soundrouter
-          signing-policy-slug: ${{ startsWith(github.ref, 'refs/tags/win-v') && 'release-signing' || 'test-signing' }}
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
           wait-for-completion: true
-          output-artifact-directory: signed
+          output-artifact-directory: signed-exe
 
-      - name: Pick the file to ship
+      - name: Pick the exe to ship
         shell: bash
         run: |
           mkdir -p dist
-          if [ "$SIGN" = "true" ]; then cp signed/SoundRouter.exe dist/SoundRouter.exe
+          if [ "$SIGN" = "true" ]; then cp signed-exe/SoundRouter.exe dist/SoundRouter.exe
           else cp out/SoundRouter.exe dist/SoundRouter.exe; fi
+
+      # ---- the installer -----------------------------------------------------------------------------------
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $v = '0.0.0'
+          if ($env:GITHUB_REF -like 'refs/tags/win-v*') { $v = $env:GITHUB_REF -replace '^refs/tags/win-v','' }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" "/DSourceExe=$PWD\dist\SoundRouter.exe" "/DOutDir=$PWD\installer-out" windows\installer\SoundRouter.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload unsigned installer
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundRouter-Setup-unsigned
+          path: installer-out/SoundRouter-Setup.exe
+
+      - name: Sign installer with SignPath
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: soundrouter
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-setup
+
+      - name: Pick the installer to ship
+        shell: bash
+        run: |
+          if [ "$SIGN" = "true" ]; then cp signed-setup/SoundRouter-Setup.exe dist/SoundRouter-Setup.exe
+          else cp installer-out/SoundRouter-Setup.exe dist/SoundRouter-Setup.exe; fi
+
+      # Silent install / uninstall on the runner (VB-Cable is skipped in silent mode).
+      - name: Smoke-test the installer
+        shell: pwsh
+        run: |
+          $dir = "$PWD\smoke"
+          Start-Process -FilePath dist\SoundRouter-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir" -Wait
+          if (-not (Test-Path "$dir\SoundRouter.exe")) { throw "SoundRouter.exe was not installed" }
+          Start-Process -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\SoundRouter.exe") { throw "uninstall left SoundRouter.exe behind" }
 
       - uses: actions/upload-artifact@v4
         with:
           name: SoundRouter-win-x64
-          path: dist/SoundRouter.exe
+          path: |
+            dist/SoundRouter.exe
+            dist/SoundRouter-Setup.exe
 
       - name: Attach to release (tags win-v*)
         if: startsWith(github.ref, 'refs/tags/win-v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/SoundRouter.exe
+          files: |
+            dist/SoundRouter-Setup.exe
+            dist/SoundRouter.exe
           name: SoundRouter for Windows ${{ github.ref_name }}
           prerelease: true
           make_latest: false
