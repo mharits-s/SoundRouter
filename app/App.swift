@@ -612,6 +612,7 @@ struct DeviceDetail: View {
     @Binding var d: VDev
     var onDelete: () -> Void
     @State private var showMonitors = true
+    @State private var eqOpen = false
     @FocusState private var titleFocused: Bool
     @State private var renaming = false
     // patching: dot centres (board coordinates), cable under the pointer, the drag in progress
@@ -639,6 +640,10 @@ struct DeviceDetail: View {
                     Image(systemName: renaming ? "checkmark.circle.fill" : "pencil").foregroundStyle(renaming ? Theme.teal : Color.secondary)
                 }.buttonStyle(.plain).help(renaming ? "Done" : "Rename device").accessibilityLabel(renaming ? "Finish renaming" : "Rename device")
                 Spacer()
+                Button { eqOpen = true } label: {
+                    Label("EQ", systemImage: "slider.vertical.3").foregroundStyle(d.eqOn && d.eq.contains { $0 != 0 } ? Theme.teal : Color.primary)
+                }.help("Equalizer for this device's mix").accessibilityLabel("Equalizer")
+                    .sheet(isPresented: $eqOpen) { EQSheet(d: $d) }
             }.padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in   // only which routes are live; the bars animate themselves
                 let live = Set(store.engine.active.keys)
@@ -875,7 +880,8 @@ struct DeviceDetail: View {
                 Card(title: "Channels \(2 * p + 1) & \(2 * p + 2)", selected: sel == .pair(p)) {
                     EmptyView()
                 } content: {
-                    VStack(spacing: Row.gap) {
+                    VStack(alignment: .leading, spacing: 8) {
+                      VStack(spacing: Row.gap) {
                         ForEach(2 * p..<2 * p + 2, id: \.self) { o in
                             HStack(spacing: 8) {
                                 Dot(id: DotID(.oin, nil, o), active: d.enabled)
@@ -884,6 +890,8 @@ struct DeviceDetail: View {
                                 Dot(id: DotID(.oout, nil, o), active: d.enabled)
                             }.frame(height: Row.h)
                         }
+                      }
+                      PairVolume(d: $d, p: p)
                     }
                 }
                 .simultaneousGesture(TapGesture().onEnded { select(.pair(p)) })   // alongside the card's own controls (Options, pills, sliders), never instead of them
@@ -958,11 +966,7 @@ struct SourceCard: View {
                 if s.kind == .mic && !s.muted { MicDenied() }
                 OptionsDisclosure(open: $open) {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(.secondary)
-                            Slider(value: $s.gain, in: 0...1).tint(Theme.teal).accessibilityLabel("\(s.title) volume")
-                            Text("\(Int(s.gain * 100))%").font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
-                        }
+                        SideVolume(name: s.title, l: $s.gain, r: $s.gainR, split: $s.split)
                         if s.kind == .app {
                             Toggle("Mute when capturing", isOn: Binding(get: { !s.hearOriginal }, set: { s.hearOriginal = !$0 })).toggleStyle(.checkbox)
                                 .help("Silence this app on your speakers while SoundRouter captures it")
@@ -1006,11 +1010,63 @@ struct MonitorCard: View {
                                 .tint(Theme.teal).disabled(vol == nil).accessibilityLabel("\(m.name) volume")
                             Text(vol.map { "\(Int($0 * 100))%" } ?? "–").font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
                         }
+                        Toggle("Set L/R apart", isOn: Binding(get: { m.split }, set: { m.split = $0; if !$0 { m.bal = [1, 1] } })).toggleStyle(.checkbox)
+                            .help("Trim the left and right side on top of the device volume")
+                        if m.split {
+                            SideRow(label: "L", value: Binding(get: { m.bal[0] }, set: { m.bal[0] = $0 }), name: "\(m.name) left")
+                            SideRow(label: "R", value: Binding(get: { m.bal[1] }, set: { m.bal[1] = $0 }), name: "\(m.name) right")
+                        }
                     }.padding(.top, 6)
                 }
             }
             .onAppear { vol = HAL.volume(m.uid); if m.gain != 1 { m.gain = 1 } }
             .onReceive(poll) { _ in if !Store.uiOnly { let v = HAL.volume(m.uid); if v != vol { vol = v } } }
+        }
+    }
+}
+
+
+/// One 0...100% slider row; `label` is a speaker icon when nil.
+struct SideRow: View {
+    var label: String?
+    @Binding var value: Float
+    let name: String
+    var body: some View {
+        HStack {
+            if let label { Text(label).font(.caption.bold()).frame(width: 16) } else { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.secondary) }
+            Slider(value: $value, in: 0...1).tint(Theme.teal).accessibilityLabel("\(name) volume")
+            Text("\(Int(value * 100))%").font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+        }
+    }
+}
+
+/// Volume as one slider, or left / right apart.
+struct SideVolume: View {
+    let name: String
+    @Binding var l: Float
+    @Binding var r: Float
+    @Binding var split: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if split {
+                SideRow(label: "L", value: $l, name: "\(name) left"); SideRow(label: "R", value: $r, name: "\(name) right")
+            } else { SideRow(label: nil, value: $l, name: name) }
+            Toggle("Set L/R apart", isOn: $split).toggleStyle(.checkbox)
+        }
+    }
+}
+
+/// An output channel pair's volume (Options fold-out in its card).
+struct PairVolume: View {
+    @Binding var d: VDev
+    let p: Int
+    @State private var open = false
+    var body: some View {
+        OptionsDisclosure(open: $open) {
+            SideVolume(name: "Channels \(2 * p + 1) & \(2 * p + 2)",
+                       l: Binding(get: { d.ch(2 * p) }, set: { d.setCh(2 * p, $0) }),
+                       r: Binding(get: { d.ch(2 * p + 1) }, set: { d.setCh(2 * p + 1, $0) }),
+                       split: Binding(get: { d.split(p) }, set: { d.setSplit(p, $0) })).padding(.top, 6)
         }
     }
 }

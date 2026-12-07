@@ -47,6 +47,10 @@ enum HAL {
         var x = Float32(min(1, max(0, v)))
         AudioObjectSetPropertyData(d, &a, 0, nil, 4, &x)
     }
+    static func rate(_ d: AudioObjectID) -> Double {
+        var a = addr(kAudioDevicePropertyNominalSampleRate); var v: Float64 = 0; var size = UInt32(8)
+        return AudioObjectGetPropertyData(d, &a, 0, nil, &size, &v) == noErr ? v : 48000
+    }
     static func isVirtual(_ d: AudioObjectID) -> Bool { uid(d).hasPrefix("soundrouter.") }
     /// Total channels of a device's input or output streams.
     static func channels(_ d: AudioObjectID, input: Bool) -> Int {
@@ -81,22 +85,33 @@ final class Active {
     let monBuf = UnsafeMutablePointer<Int>.allocate(capacity: maxMon)       // aggregate output buffer of monitor k (fixed)
     // live, like the masks:
     let monMap = UnsafeMutablePointer<Int32>.allocate(capacity: 2 * maxMon) // monitor k, side j <- device output channel (-1 = none)
-    let monGain = UnsafeMutablePointer<Float>.allocate(capacity: maxMon)
+    let monGain = UnsafeMutablePointer<Float>.allocate(capacity: 2 * maxMon)   // monitor k, side j
     let monPk = UnsafeMutablePointer<Float>.allocate(capacity: 2 * maxMon)  // what this route wrote to monitor k, side j
+    // device EQ + side volumes, applied to this route's mix (linear, so the HAL's sum of routes is EQ'd the same); live like the masks
+    let eqC = UnsafeMutablePointer<Float>.allocate(capacity: 5 * EQ.freqs.count)
+    let eqZ = UnsafeMutablePointer<Float>.allocate(capacity: 2 * maxCh * EQ.freqs.count)   // biquad state per output channel and band
+    let side = UnsafeMutablePointer<Float>.allocate(capacity: 2)       // source left / right volume (source channel c: side[c & 1])
+    let chG = UnsafeMutablePointer<Float>.allocate(capacity: maxCh)    // volume per output channel
     var stop: () -> Void = {}
     var alive: () -> Bool = { true }   // false once the aggregate is gone (e.g. coreaudiod restarted by Apply)
     var sig = ""
     init() {
         for p in [inPk, outPk] { p.initialize(repeating: 0, count: Self.maxCh) }; masks.initialize(repeating: 0, count: Self.maxCh)
-        monBuf.initialize(repeating: 0, count: Self.maxMon); monGain.initialize(repeating: 0, count: Self.maxMon)
+        monBuf.initialize(repeating: 0, count: Self.maxMon); monGain.initialize(repeating: 0, count: 2 * Self.maxMon)
+        eqC.initialize(repeating: 0, count: 5 * EQ.freqs.count); eqZ.initialize(repeating: 0, count: 2 * Self.maxCh * EQ.freqs.count); side.initialize(repeating: 1, count: 2); chG.initialize(repeating: 1, count: Self.maxCh)
         monMap.initialize(repeating: -1, count: 2 * Self.maxMon); monPk.initialize(repeating: 0, count: 2 * Self.maxMon)
     }
-    deinit { masks.deallocate(); inPk.deallocate(); outPk.deallocate(); monBuf.deallocate(); monMap.deallocate(); monGain.deallocate(); monPk.deallocate() }   // after stop(): the IOProc block holds a strong ref until destroyed
+    deinit { masks.deallocate(); inPk.deallocate(); outPk.deallocate(); monBuf.deallocate(); monMap.deallocate(); monGain.deallocate(); monPk.deallocate(); eqC.deallocate(); eqZ.deallocate(); side.deallocate(); chG.deallocate() }   // after stop(): the IOProc block holds a strong ref until destroyed
     func setMasks(_ m: [UInt32]) { for c in 0..<Self.maxCh { let v = c < m.count ? m[c] : 0; if masks[c] != v { masks[c] = v } } }
+    func setFX(_ c: [Float], chg: [Float], _ l: Float, _ r: Float) {
+        for i in 0..<5 * EQ.freqs.count where i < c.count && eqC[i] != c[i] { eqC[i] = c[i] }
+        for o in 0..<Self.maxCh { chG[o] = o < chg.count ? chg[o] : 1 }
+        side[0] = l; side[1] = r
+    }
     func setMons(_ ms: [MonitorCfg]) {
         for (k, m) in ms.prefix(monCount).enumerated() {
-            monGain[k] = m.gain
-            for j in 0..<2 { monMap[2 * k + j] = Int32(j < m.map.count ? m.map[j] : -1) }
+            for j in 0..<2 {
+                monGain[2 * k + j] = m.gain * (m.split && j < m.bal.count ? m.bal[j] : 1); monMap[2 * k + j] = Int32(j < m.map.count ? m.map[j] : -1) }
         }
     }
 }
@@ -115,7 +130,6 @@ private func routeMatrix(_ a: Active, _ inData: UnsafePointer<AudioBufferList>, 
     let oc = min(Int(outs[outIndex].mNumberChannels), Active.maxCh)
     guard oc > 0 else { return }
     let ostride = Int(outs[outIndex].mNumberChannels)
-    let g = a.gain
     var touched: UInt32 = 0
     var ch = 0, b = first
     while b < ins.count && ch < maxIn {
@@ -124,6 +138,7 @@ private func routeMatrix(_ a: Active, _ inData: UnsafePointer<AudioBufferList>, 
         guard ic > 0, let src = buf.mData?.assumingMemoryBound(to: Float.self) else { ch += ic; continue }
         let n = min(Int(buf.mDataByteSize) / (4 * ic), Int(outs[outIndex].mDataByteSize) / (4 * ostride))
         for c in 0..<ic where ch + c < maxIn {
+            let g = a.gain * a.side[(ch + c) & 1]
             let m = a.masks[ch + c] & (oc >= 32 ? ~0 : (1 << UInt32(oc)) - 1)
             var pk: Float = 0
             for f in 0..<n { pk = max(pk, abs(src[f * ic + c])) }
@@ -138,6 +153,15 @@ private func routeMatrix(_ a: Active, _ inData: UnsafePointer<AudioBufferList>, 
     }
     let n = Int(outs[outIndex].mDataByteSize) / (4 * ostride)
     for o in 0..<oc where touched & (1 << UInt32(o)) != 0 {
+        let sg = a.chG[o]
+        for b in 0..<EQ.freqs.count {
+            let k = a.eqC + 5 * b, z = a.eqZ + (o * EQ.freqs.count + b) * 2
+            if k[0] == 1 && k[1] == 0 && k[2] == 0 && k[3] == 0 && k[4] == 0 { continue }   // 0 dB band
+            var z1 = z[0], z2 = z[1]
+            for f in 0..<n { let x = dst[f * ostride + o]; let y = k[0] * x + z1; z1 = k[1] * x - k[3] * y + z2; z2 = k[2] * x - k[4] * y; dst[f * ostride + o] = y }
+            z[0] = z1; z[1] = z2
+        }
+        if sg != 1 { for f in 0..<n { dst[f * ostride + o] *= sg } }
         var pk: Float = 0
         for f in 0..<n { pk = max(pk, abs(dst[f * ostride + o])) }
         a.outPk[o] = max(a.outPk[o], pk)
@@ -147,9 +171,10 @@ private func routeMatrix(_ a: Active, _ inData: UnsafePointer<AudioBufferList>, 
         guard bi < outs.count, let md = outs[bi].mData?.assumingMemoryBound(to: Float.self) else { continue }
         let mc = Int(outs[bi].mNumberChannels)
         guard mc > 0 else { continue }
-        let mn = min(n, Int(outs[bi].mDataByteSize) / (4 * mc)), mg = a.monGain[k]
+        let mn = min(n, Int(outs[bi].mDataByteSize) / (4 * mc))
         for j in 0..<min(2, mc) {
             let c = Int(a.monMap[2 * k + j])
+            let mg = a.monGain[2 * k + j]
             guard c >= 0, c < oc, touched & (1 << UInt32(c)) != 0, mg != 0 else { continue }
             var pk: Float = 0
             for f in 0..<mn { let v = dst[f * ostride + c] * mg; md[f * mc + j] = v; pk = max(pk, abs(v)) }
@@ -192,7 +217,7 @@ final class Engine {
         let procs = HAL.processes()
         let me = HAL.ownProcess()
         var offMons = Set<UUID>()   // monitors that are switched off: they stay in the aggregate (gain 0) so toggling never restarts a route
-        var want: [UUID: (sig: String, gain: Float, masks: [UInt32], mons: [MonitorCfg], make: (Active) -> Bool)] = [:]
+        var want: [UUID: (sig: String, gain: Float, masks: [UInt32], mons: [MonitorCfg], fx: [Float], chg: [Float], sl: Float, sr: Float, make: (Active) -> Bool)] = [:]
 
         for vd in devs {
             let destUID = vd.uid
@@ -202,6 +227,7 @@ final class Engine {
             let mons = vd.monitors.filter { $0.uid != destUID && HAL.device(uid: $0.uid) != nil }.map { m -> MonitorCfg in
                 var m = m; if !m.on { m.gain = 0; offMons.insert(m.id) }; return m }
             let monUIDs = mons.map(\.uid)
+            let fx = EQ.coefs(vd.eqOn ? vd.eq : [], rate: HAL.rate(dest)), chg = (0..<vd.channels).map { vd.ch($0) }
             for s in vd.sources where !s.muted {   // Off = not routed at all (no tap, no indicator)
                 let inCh = s.inCh
                 let base = "\(destUID)|\(vCh)|\(inCh)|mon:\(monUIDs)"
@@ -221,14 +247,14 @@ final class Engine {
                         tap.muteBehavior = .unmuted
                         sig = "sys|\(base)|\(me)"
                     }
-                    want[s.id] = (sig, s.gain * vd.volume, s.routes, mons, { a in
+                    want[s.id] = (sig, vd.volume, s.routes, mons, fx, chg, s.gl, s.gr, { a in
                         Self.start(subs: [destUID] + monUIDs, input: nil, tap: tap, inCh: inCh, mons: monUIDs, a)
                     })
                 case .mic:
                     // feedback guard: never read a SoundRouter device as a microphone
                     guard !s.ref.hasPrefix("soundrouter."), HAL.device(uid: s.ref) != nil else { continue }
                     let micUID = s.ref
-                    want[s.id] = ("mic|\(base)|\(micUID)", s.gain * vd.volume, s.routes, mons, { a in
+                    want[s.id] = ("mic|\(base)|\(micUID)", vd.volume, s.routes, mons, fx, chg, s.gl, s.gr, { a in
                         Self.start(subs: [destUID, micUID] + monUIDs.filter { $0 != micUID }, input: micUID, tap: nil, inCh: inCh, mons: monUIDs, a)
                     })
                 }
@@ -237,8 +263,8 @@ final class Engine {
 
         for (k, a) in routes where want[k]?.sig != a.sig || !a.alive() { a.stop(); routes[k] = nil }
         for (k, w) in want {
-            if let a = routes[k] { a.gain = w.gain; a.setMasks(w.masks); a.setMons(w.mons); continue }   // live: no restart for gain / routing / monitor map+gain
-            let a = Active(); a.sig = w.sig; a.gain = w.gain; a.setMasks(w.masks)
+            if let a = routes[k] { a.gain = w.gain; a.setMasks(w.masks); a.setMons(w.mons); a.setFX(w.fx, chg: w.chg, w.sl, w.sr); continue }   // live: no restart for gain / routing / monitor map+gain
+            let a = Active(); a.sig = w.sig; a.gain = w.gain; a.setMasks(w.masks); a.setFX(w.fx, chg: w.chg, w.sl, w.sr)
             a.monIDs = w.mons.map(\.id)
             if w.make(a) { a.setMons(w.mons); routes[k] = a }
         }
