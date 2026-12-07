@@ -23,6 +23,10 @@ microphones and speakers, capture audio from any app or the whole system, and ro
 - Record **system audio on Mac** into a DAW or screen recorder.
 - Learn how **CoreAudio AudioServerPlugIn** drivers and **process taps** work on modern macOS.
 
+## Windows
+
+A Windows version (uses VB-Cable as the virtual device) lives in [`windows/`](windows/README.md).
+
 ## Requirements
 
 - macOS 14.2 or later
