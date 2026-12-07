@@ -12,6 +12,10 @@ Unlike the macOS app (which ships its own CoreAudio driver), the Windows version
 - Windows 10 21H2 (build 20348) or newer, or Windows 11, 64-bit. Older builds work too, except for the per-app source.
 - [VB-Cable](https://vb-audio.com/Cable/) installed (free; the app shows a banner with a download button when it is missing).
 
+## Download
+
+[SoundRouter.exe](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.1.0/SoundRouter.exe) from the latest `win-v*` release on the [Releases](https://github.com/mharits-s/SoundRouter/releases) page.
+
 ## Use it
 
 1. Install VB-Cable and run `SoundRouter.exe` (no .NET install needed).
@@ -55,5 +59,5 @@ in Visual Studio 2022 or Rider. GitHub Actions builds it on every push that touc
 
 ## Status
 
-First version, written without access to a Windows machine: it has not been run yet. Expect to fix things on first
+First version, written without access to a Windows machine: it builds in CI but has not been run yet. Expect to fix things on first
 launch, most likely in per-app capture (`ProcessLoopbackCapture.cs`, hand-written COM interop).

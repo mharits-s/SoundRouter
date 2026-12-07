@@ -27,6 +27,9 @@ microphones and speakers, capture audio from any app or the whole system, and ro
 
 A Windows version (uses VB-Cable as the virtual device) lives in [`windows/`](windows/README.md).
 
+**[Download SoundRouter.exe for Windows](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.1.0/SoundRouter.exe)**
+(64-bit, no install; needs [VB-Cable](https://vb-audio.com/Cable/)). All releases: [Releases](https://github.com/mharits-s/SoundRouter/releases).
+
 ## Requirements
 
 - macOS 14.2 or later
