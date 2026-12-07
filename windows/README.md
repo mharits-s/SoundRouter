@@ -14,11 +14,18 @@ Unlike the macOS app (which ships its own CoreAudio driver), the Windows version
 
 ## Download
 
-[SoundRouter.exe](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.1.0/SoundRouter.exe) from the latest `win-v*` release on the [Releases](https://github.com/mharits-s/SoundRouter/releases) page.
+- **[SoundRouter-Setup.exe](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.2.0/SoundRouter-Setup.exe)**:
+  installer. Installs SoundRouter (Start menu, uninstaller) and, when VB-Cable is missing, downloads it from vb-audio.com
+  (checksum verified) and installs it. Windows asks for permission, and VB-Audio recommends a restart afterwards.
+  If the download fails the installer still installs SoundRouter and tells you where to get VB-Cable.
+- [SoundRouter.exe](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.2.0/SoundRouter.exe):
+  portable, no install; you install VB-Cable yourself.
+
+Silent installs (`/SILENT`) skip the VB-Cable step.
 
 ## Use it
 
-1. Install VB-Cable and run `SoundRouter.exe` (no .NET install needed).
+1. Run the installer (or install VB-Cable yourself and run the portable `SoundRouter.exe`; no .NET install needed).
 2. **+ Add source**: an app, system audio, or a microphone. Set each one's volume; mute what you do not want.
 3. In Zoom / Meet / OBS choose **CABLE Output** as the microphone.
 4. Optional: **+ Add output** under *Listen* to hear the mix on your headset.
@@ -56,6 +63,7 @@ in Visual Studio 2022 or Rider. GitHub Actions builds it on every push that touc
 - `Audio/Capture.cs`, `Audio/ProcessLoopbackCapture.cs`: mic / system / per-app capture
 - `Audio/DeviceRuntime.cs`: mixer, EQ, WASAPI output, monitors
 - `MainWindow.xaml`, `MainViewModel.cs`: WPF UI
+- `installer/SoundRouter.iss`: Inno Setup script for `SoundRouter-Setup.exe`
 
 ## Status
 

@@ -27,8 +27,11 @@ microphones and speakers, capture audio from any app or the whole system, and ro
 
 A Windows version (uses VB-Cable as the virtual device) lives in [`windows/`](windows/README.md).
 
-**[Download SoundRouter.exe for Windows](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.1.0/SoundRouter.exe)**
-(64-bit, no install; needs [VB-Cable](https://vb-audio.com/Cable/)). All releases: [Releases](https://github.com/mharits-s/SoundRouter/releases).
+**[Download SoundRouter-Setup.exe for Windows](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.2.0/SoundRouter-Setup.exe)**
+Run it: it installs SoundRouter and, if needed, downloads and installs the free [VB-Cable](https://vb-audio.com/Cable/)
+virtual microphone for you (Windows asks for permission and may ask to restart). Prefer no installer? Get the
+portable [SoundRouter.exe](https://github.com/mharits-s/SoundRouter/releases/download/win-v0.2.0/SoundRouter.exe) and install
+VB-Cable yourself. All releases: [Releases](https://github.com/mharits-s/SoundRouter/releases).
 
 > Windows Smart App Control only runs signed apps. Releases are signed through SignPath Foundation once that is set up
 > ([how](windows/SIGNING.md)); until then the exe is unsigned and Smart App Control will block it.
